@@ -162,41 +162,65 @@ def collect_fine_grained_signals(limit=20):
 
         # 3. 依赖扫描雏形 (Python 示例)
         # 尝试获取 requirements.txt
-        req_content = github_client.get_content(full_name, "requirements.txt")
-        if req_content:
-            deps = parse_python_dependencies(req_content)
-            store_dependencies(full_name, deps, "python")
+        try:
+            req_content = github_client.get_content(full_name, "requirements.txt")
+            if req_content:
+                deps = parse_python_dependencies(req_content)
+                store_dependencies(full_name, deps, "python")
+        except Exception as e:
+            logger.warning(f"获取或分析 {full_name} 依赖异常 (非阻断): {e}")
 
 def parse_python_dependencies(content):
-    """简单的正则解析 requirements.txt"""
+    """
+    解析 requirements.txt，提取依赖包名与版本约束。
+    剥离行内注释、pip 选项（如 --hash）、环境标记（PEP 508）等。
+    """
     deps = []
     lines = content.split("\n")
-    for line in lines:
-        line = line.strip()
-        if not line or line.startswith("#"): continue
-        # 匹配 name[==version]
+    for raw_line in lines:
+        # 1. 去除行内注释和首尾空格
+        line = raw_line.split("#")[0].strip()
+        if not line or line.startswith("-"):
+            continue
+        
+        # 2. 去除环境标记 (例如 ; sys_platform == 'linux')
+        line = line.split(";")[0].strip()
+        
+        # 3. 去除行尾可能跟随的 pip 选项 (例如 --hash=sha256:...)
+        line = re.split(r'\s+--', line)[0].strip()
+        
+        # 4. 匹配 name[==version]
         match = re.match(r'^([a-zA-Z0-9\._-]+)([=<>!~]+.*)?$', line)
         if match:
-            deps.append((match.group(1), match.group(2) or ""))
+            pkg_name = match.group(1).strip()[:255]
+            pkg_version = (match.group(2) or "").strip()[:255]
+            deps.append((pkg_name, pkg_version))
     return deps
 
 def store_dependencies(full_name, deps, dep_type):
-    """存入数据库"""
-    repo = db_manager.execute_query(f"SELECT id FROM repos WHERE full_name='{full_name}'", db_type="source")
-    if not repo: return
-    repo_id = repo[0]['id']
-    
-    records = []
-    for name, version in deps:
-        records.append((repo_id, name, version, dep_type))
-    
-    if records:
-        sql = """
-        INSERT INTO repo_dependencies (repo_id, dep_name, dep_version, dep_type)
-        VALUES (%s, %s, %s, %s)
-        ON DUPLICATE KEY UPDATE dep_version=VALUES(dep_version)
-        """
-        db_manager.execute_batch(sql, records, db_type="insight")
+    """存入数据库，带容错保护"""
+    try:
+        repo = db_manager.execute_query(f"SELECT id FROM repos WHERE full_name=%s", (full_name,), db_type="source")
+        if not repo:
+            return
+        repo_id = repo[0]['id']
+        
+        records = []
+        for name, version in deps:
+            # 保护性截断（名称不超过255，版本号做保护性截断）
+            clean_name = str(name)[:255]
+            clean_version = str(version)[:255] if version else ""
+            records.append((repo_id, clean_name, clean_version, dep_type))
+        
+        if records:
+            sql = """
+            INSERT INTO repo_dependencies (repo_id, dep_name, dep_version, dep_type)
+            VALUES (%s, %s, %s, %s)
+            ON DUPLICATE KEY UPDATE dep_version=VALUES(dep_version)
+            """
+            db_manager.execute_batch(sql, records, db_type="insight")
+    except Exception as e:
+        logger.warning(f"存储项目 {full_name} 依赖信息失败 (非阻断性异常): {e}")
 
 def get_rising_stars(limit=10):
     """

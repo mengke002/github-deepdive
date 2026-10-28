@@ -183,7 +183,7 @@ def init_insight_db():
             id BIGINT AUTO_INCREMENT PRIMARY KEY,
             repo_id BIGINT NOT NULL,
             dep_name VARCHAR(255) NOT NULL,
-            dep_version VARCHAR(100),
+            dep_version VARCHAR(255),
             dep_type VARCHAR(50), -- 'python', 'npm', etc.
             UNIQUE KEY uk_repo_dep (repo_id, dep_name)
         );
